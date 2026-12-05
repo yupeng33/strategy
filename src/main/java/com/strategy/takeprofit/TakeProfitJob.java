@@ -418,6 +418,9 @@ public class TakeProfitJob {
             if (hasPlannedAdd(openOrders, cancelled, symbol)) {
                 continue;
             }
+            if (anchor.blockPlace || anchor.firstPrice == null) {
+                continue;
+            }
             if (ticks == null) {
                 ticks = bnApiService.priceTicks();
             }
@@ -425,6 +428,14 @@ public class TakeProfitJob {
             BigDecimal rawPrice = OpenEntry.addLevelPrice(anchor.firstPrice, drop, next, offset);
             if (rawPrice == null) {
                 log.warn("下一档加仓价无效，跳过 {}", symbol);
+                continue;
+            }
+            BigDecimal tick = ticks.get(symbol);
+            BigDecimal levelPrice = OpenEntry.alignDown(rawPrice, tick);
+            if (levelPrice != null && anchor.filledPrices.contains(plain(levelPrice))) {
+                log.info("加仓价已有成交，不再重复挂 {} 第{}档 价格 {}", symbol, next, plain(levelPrice));
+                anchor.filledAdds = Math.max(anchor.filledAdds, next);
+                anchor.committedAdds = Math.max(anchor.committedAdds, next);
                 continue;
             }
             String note = String.format("平投第%d次 基准价 %s", next, plain(anchor.firstPrice));
@@ -436,7 +447,8 @@ public class TakeProfitJob {
 
     private AddAnchor refreshAnchor(String key, JSONObject pos, BigDecimal qty) {
         AddAnchor anchor = addAnchors.get(key);
-        if (anchor != null && anchor.qty != null && anchor.qty.compareTo(qty) == 0 && anchor.firstPrice != null) {
+        if (anchor != null && anchor.qty != null && anchor.qty.compareTo(qty) == 0
+                && (anchor.firstPrice != null || anchor.blockPlace)) {
             return anchor;
         }
         AddAnchor loaded = loadAnchor(pos, qty);
@@ -447,19 +459,21 @@ public class TakeProfitJob {
             addAnchors.put(key, loaded);
             return loaded;
         }
+        anchor.filledPrices.addAll(loaded.filledPrices);
+        if (loaded.blockPlace) {
+            anchor.qty = qty;
+            return anchor;
+        }
         if (anchor.firstPrice == null) {
             anchor.firstPrice = loaded.firstPrice;
         }
+        anchor.filledAdds = Math.max(anchor.filledAdds, loaded.filledAdds);
         if (anchor.qty == null || qty.compareTo(anchor.qty) > 0) {
-            anchor.filledAdds = Math.max(anchor.filledAdds, loaded.filledAdds);
             if (anchor.committedAdds > anchor.filledAdds) {
                 anchor.filledAdds = anchor.committedAdds;
             }
-            anchor.committedAdds = Math.max(anchor.committedAdds, anchor.filledAdds);
-        } else {
-            anchor.filledAdds = loaded.filledAdds;
-            anchor.committedAdds = loaded.filledAdds;
         }
+        anchor.committedAdds = Math.max(anchor.committedAdds, anchor.filledAdds);
         anchor.qty = qty;
         return anchor;
     }
@@ -470,8 +484,12 @@ public class TakeProfitJob {
         boolean longPos = "LONG".equals(positionSide) || (!"SHORT".equals(positionSide) && qty.signum() > 0);
         try {
             long now = System.currentTimeMillis();
-            List<JSONObject> trades = bnApiService.userTrades(symbol, now - 7L * 24 * 60 * 60 * 1000L, now);
+            List<JSONObject> trades = bnApiService.userTrades(symbol, now - 30L * 24 * 60 * 60 * 1000L, now);
             List<JSONObject> opens = PositionTradeReport.newestFillsUntilQty(trades, true, longPos, positionSide, qty);
+            BigDecimal seen = BigDecimal.ZERO;
+            for (JSONObject trade : opens) {
+                seen = seen.add(new BigDecimal(trade.optString("qty", "0")));
+            }
             BigDecimal first = PositionTradeReport.firstOrderPrice(opens);
             BigDecimal drop;
             try {
@@ -480,17 +498,15 @@ public class TakeProfitJob {
                 drop = new BigDecimal("0.10");
             }
             int filledAdds = PositionTradeReport.filledAddOrders(opens, first, drop);
-            if (first == null) {
-                first = new BigDecimal(pos.optString("entryPrice", "0"));
-                filledAdds = 0;
-            }
-            if (first.signum() <= 0) {
-                log.warn("没有第一单价格，暂不平投 {}", symbol);
-                return null;
-            }
             AddAnchor anchor = new AddAnchor();
-            anchor.firstPrice = first;
             anchor.qty = qty;
+            anchor.filledPrices.addAll(filledPriceKeys(symbol, opens));
+            if (first == null || first.signum() <= 0 || seen.compareTo(qty) < 0) {
+                log.warn("最近 30 天成交盖不住当前持仓，暂不补加仓 {} 可见数量 {} 持仓 {}", symbol, plain(seen), plain(qty));
+                anchor.blockPlace = true;
+                return anchor;
+            }
+            anchor.firstPrice = first;
             anchor.filledAdds = filledAdds;
             anchor.committedAdds = filledAdds;
             return anchor;
@@ -498,6 +514,24 @@ public class TakeProfitJob {
             log.error("读取第一单价格失败 {}", symbol, e);
             return null;
         }
+    }
+
+    private Set<String> filledPriceKeys(String symbol, List<JSONObject> opens) {
+        BigDecimal tick = bnApiService.priceTicks().get(symbol);
+        Set<String> prices = new HashSet<>();
+        for (JSONObject trade : opens) {
+            BigDecimal fill = new BigDecimal(trade.optString("price", "0"));
+            if (fill.signum() <= 0) {
+                continue;
+            }
+            if (tick != null) {
+                fill = OpenEntry.alignDown(fill, tick);
+            }
+            if (fill != null && fill.signum() > 0) {
+                prices.add(plain(fill));
+            }
+        }
+        return prices;
     }
 
     private void releaseAdd(JSONObject order) {
@@ -716,7 +750,7 @@ public class TakeProfitJob {
             long now = System.currentTimeMillis();
             long start = position.sawOpen
                     ? position.openedAt
-                    : now - 7L * 24 * 60 * 60 * 1000L;
+                    : now - 30L * 24 * 60 * 60 * 1000L;
             List<JSONObject> trades = bnApiService.userTrades(position.symbol, start, now);
             List<JSONObject> round = position.sawOpen
                     ? PositionTradeReport.heldRound(trades, position.positionSide, position.openedAt)
@@ -899,7 +933,7 @@ public class TakeProfitJob {
         }
     }
 
-    /** 本程序看到的开仓用开仓时间。启动前已有的仓位，用最近 7 天内最早一笔开仓成交。 */
+    /** 本程序看到的开仓用开仓时间。启动前已有的仓位，用最近 30 天内最早一笔开仓成交。 */
     private long fundingStart(String clientId, JSONObject pos, BigDecimal qty, boolean longPos, String positionSide) {
         WatchedPosition watched = watchedPositions.get(clientId);
         if (watched != null && watched.sawOpen) {
@@ -910,7 +944,7 @@ public class TakeProfitJob {
         }
         long now = System.currentTimeMillis();
         try {
-            List<JSONObject> trades = bnApiService.userTrades(pos.getString("symbol"), now - 7L * 24 * 60 * 60 * 1000L, now);
+            List<JSONObject> trades = bnApiService.userTrades(pos.getString("symbol"), now - 30L * 24 * 60 * 60 * 1000L, now);
             List<JSONObject> opens = PositionTradeReport.newestFillsUntilQty(trades, true, longPos, positionSide, qty);
             long first = opens.stream().mapToLong(trade -> trade.optLong("time")).min().orElse(0L);
             if (first > 0) {
@@ -1058,6 +1092,9 @@ public class TakeProfitJob {
         private BigDecimal qty;
         private int filledAdds;
         private int committedAdds;
+        /** 最近 30 天的开仓成交盖不住当前持仓时，不再推算新档。 */
+        private boolean blockPlace;
+        private final Set<String> filledPrices = new HashSet<>();
     }
 
     static final class Candidate {

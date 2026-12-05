@@ -185,8 +185,8 @@ public class BnApiService {
     public List<JSONObject> userTrades(String symbol, long startTime, long endTime) {
         long now = binanceTime();
         long end = Math.min(endTime, now);
-        // 币安要求开始时间落在最近 7 天内，且区间必须小于 7 天。留 1 分钟余量，避免刚好踩线。
-        long earliest = now - 7L * 24 * 60 * 60 * 1000L + 60_000L;
+        // 成交最多回看 30 天。单次请求区间必须小于 7 天，留 1 分钟余量，避免刚好踩线。
+        long earliest = now - 30L * 24 * 60 * 60 * 1000L;
         long start = Math.max(startTime, earliest);
         if (start > end) {
             return List.of();
