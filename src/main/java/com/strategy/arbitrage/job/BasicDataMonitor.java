@@ -38,19 +38,31 @@ public class BasicDataMonitor {
     @Scheduled(fixedRate = 5 * 60 * 1000)
     public void run() {
         log.info("🔍 开始同步费率和价格数据");
-        StaticConstant.binanceFunding = bnApiService.fundRate(null).stream().collect(Collectors.toMap(FundingRate::getSymbol, Function.identity()));
-        StaticConstant.bitgetFunding = bgApiService.fundRate(null).stream().collect(Collectors.toMap(FundingRate::getSymbol, Function.identity()));
-        StaticConstant.okxFunding = okxApiService.fundRate(null).stream().collect(Collectors.toMap(FundingRate::getSymbol, Function.identity()));
+        // 先取合约信息，读费率时过滤掉没有合约信息的币（如 Bitget 的测试币）
+        Map<String, TickerLimit> bnFilters = bnApiService.tickerLimit().stream().collect(Collectors.toMap(TickerLimit::getSymbol, Function.identity()));
+        Map<String, TickerLimit> bgFilters = bgApiService.tickerLimit().stream().collect(Collectors.toMap(TickerLimit::getSymbol, Function.identity()));
+        Map<String, TickerLimit> okxFilters = okxApiService.tickerLimit().stream().collect(Collectors.toMap(TickerLimit::getSymbol, Function.identity()));
+
+        StaticConstant.binanceFunding = onlyWithContract(bnApiService.fundRate(null), bnFilters);
+        StaticConstant.bitgetFunding = onlyWithContract(bgApiService.fundRate(null), bgFilters);
+        StaticConstant.okxFunding = onlyWithContract(okxApiService.fundRate(null), okxFilters);
 
         StaticConstant.binancePrice = bnApiService.price(null).stream().collect(Collectors.toMap(Price::getSymbol, Price::getPrice));
         StaticConstant.bitgetPrice = bgApiService.price(null).stream().collect(Collectors.toMap(Price::getSymbol, Price::getPrice));
         StaticConstant.okxPrice = okxApiService.price(null).stream().collect(Collectors.toMap(Price::getSymbol, Price::getPrice));
 
-        StaticConstant.bnSymbolFilters = bnApiService.tickerLimit().stream().collect(Collectors.toMap(TickerLimit::getSymbol, Function.identity()));
-        StaticConstant.bgSymbolFilters = bgApiService.tickerLimit().stream().collect(Collectors.toMap(TickerLimit::getSymbol, Function.identity()));
-        StaticConstant.okxSymbolFilters = okxApiService.tickerLimit().stream().collect(Collectors.toMap(TickerLimit::getSymbol, Function.identity()));
+        StaticConstant.bnSymbolFilters = bnFilters;
+        StaticConstant.bgSymbolFilters = bgFilters;
+        StaticConstant.okxSymbolFilters = okxFilters;
         StaticConstant.initFlag = true;
         log.info("🔍 同步费率和价格数据结束");
+    }
+
+    private Map<String, FundingRate> onlyWithContract(List<FundingRate> rates, Map<String, TickerLimit> filters) {
+        // 合约信息为空说明接口异常，此时不过滤，避免费率全被清空
+        return rates.stream()
+                .filter(r -> filters.isEmpty() || filters.containsKey(r.getSymbol()))
+                .collect(Collectors.toMap(FundingRate::getSymbol, Function.identity()));
     }
 
 }

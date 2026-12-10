@@ -9,7 +9,6 @@ import com.strategy.arbitrage.model.FundingRate;
 import com.strategy.arbitrage.model.Price;
 import com.strategy.arbitrage.model.TickerLimit;
 import com.strategy.arbitrage.util.CommonUtil;
-import com.strategy.arbitrage.util.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
 import org.json.JSONArray;
@@ -41,8 +40,11 @@ public class OkxApiService implements ExchangeService {
     @Value("${okx.base-url}")
     private String baseUrl;
 
-    @Resource
-    private TelegramNotifier telegramNotifier;
+
+    /** 只保留 USDT 永续（如 BTC-USDT-SWAP），排除 X-Perps（如 NES-USD_UM_XPERP-310627）等其他合约 */
+    private static boolean isUsdtSwap(String instId) {
+        return instId.endsWith("-USDT-SWAP");
+    }
 
     private static final String fundingInfoUrl = "/api/v5/public/funding-rate";
 
@@ -69,6 +71,9 @@ public class OkxApiService implements ExchangeService {
             JSONArray arr = json.getJSONArray("data");
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject fundRate = arr.getJSONObject(i);
+                if (!isUsdtSwap(fundRate.getString("instId"))) {
+                    continue;
+                }
                 FundingRate fundingRate = new FundingRate();
                 fundingRate.setExchange(ExchangeEnum.OKX.getAbbr());
                 fundingRate.setSymbol(CommonUtil.normalizeSymbol(fundRate.getString("instId"), ExchangeEnum.OKX.getAbbr()));
@@ -115,6 +120,9 @@ public class OkxApiService implements ExchangeService {
             JSONArray arr = json.getJSONArray("data");
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject priceInfo = arr.getJSONObject(i);
+                if (!isUsdtSwap(priceInfo.getString("instId"))) {
+                    continue;
+                }
                 Price price = new Price();
                 price.setSymbol(CommonUtil.normalizeSymbol(priceInfo.getString("instId"), ExchangeEnum.OKX.getAbbr()));
                 price.setPrice(Double.parseDouble(priceInfo.getString("last")));
@@ -169,6 +177,9 @@ public class OkxApiService implements ExchangeService {
                 JSONArray arr = resJson.getJSONArray("data");
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject tickerLimiterJson = arr.getJSONObject(i);
+                    if (!isUsdtSwap(tickerLimiterJson.getString("instId"))) {
+                        continue;
+                    }
                     TickerLimit tickerLimit = new TickerLimit();
                     tickerLimit.setSymbol(CommonUtil.normalizeSymbol(tickerLimiterJson.getString("instId"), ExchangeEnum.OKX.getAbbr()));
                     tickerLimit.setMinQty(Double.parseDouble(tickerLimiterJson.getString("minSz")));
@@ -302,12 +313,10 @@ public class OkxApiService implements ExchangeService {
             String res = response.body().string();
             JSONObject resJson = new JSONObject(res);
             if ("0".equals(resJson.getString("code"))) {
-                telegramNotifier.send(String.format("✅ okx 设置杠杆成功: %s %s", symbol, lever));
             } else {
                 throw new RuntimeException(resJson.getString("msg"));
             }
         } catch (Exception e) {
-            telegramNotifier.send(String.format("🚫 okx 设置杠杆失败: %s %s %s", symbol, lever, e.getMessage()));
             throw new RuntimeException("🚫 okx 设置杠杆失败 " + symbol);
         }
     }
@@ -369,13 +378,10 @@ public class OkxApiService implements ExchangeService {
             String res = response.body().string();
             JSONObject resJson = new JSONObject(res);
             if ("0".equals(resJson.getString("code"))) {
-                telegramNotifier.send(String.format("✅ okx 下单成功: %s %s %s %s %s",
-                        symbol, buySellEnum.getBnCode(), positionSideEnum.getBnCode(), price, quantity));
             } else {
                 throw new RuntimeException("🚫 okx 下单失败 " + symbol + " " + resJson.getJSONArray("data").getJSONObject(0).getString("sMsg"));
             }
         } catch (Exception e) {
-            telegramNotifier.send(String.format("✅ okx 下单失败: %s %s", symbol, e.getMessage()));
             throw new RuntimeException("🚫 okx 下单失败 " + symbol);
         }
     }

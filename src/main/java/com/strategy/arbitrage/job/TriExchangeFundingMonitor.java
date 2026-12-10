@@ -12,8 +12,17 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +32,8 @@ public class TriExchangeFundingMonitor {
 
     private static final int TOP_N = 10;
     private static final int POLLING_INTERVAL_MINUTES = 5;
+    /** 本地保存目录，相对于启动目录 */
+    private static final Path OUTPUT_DIR = Paths.get("data", "funding");
 
     @Value("${switch.diff-fund-rate-show: false}")
     private Boolean diffFundRateShow;
@@ -37,12 +48,23 @@ public class TriExchangeFundingMonitor {
     @Resource
     private OkxApiService okxApiService;
 
-//    @Scheduled(fixedRate = POLLING_INTERVAL_MINUTES * 60 * 1000, initialDelay = 3 * 1000)
+    @Scheduled(fixedRate = POLLING_INTERVAL_MINUTES * 60 * 1000, initialDelay = 3 * 1000)
     public void run() {
-        if (!StaticConstant.initFlag) {
-            log.info("⏳ 数据未初始化，跳过本轮资金费率监控");
-            return;
+        while (!StaticConstant.initFlag) {
+            long sleepTime = 5;
+            log.info("⏳ 数据未初始化，休眠 {} 秒后重试", sleepTime);
+            try {
+                Thread.sleep(sleepTime * 1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("等待数据初始化被中断，退出本轮资金费率监控");
+                return;
+            }
         }
+
+        StringBuilder report = new StringBuilder();
+        List<RateDiff> shownDiffs = new ArrayList<>();
+        Map<String, List<FundingRate>> shownTop = new LinkedHashMap<>();
 
         if (diffFundRateShow) {
             log.info("🔍 三交易所资金费率监控系统启动（OKX + 币安 + Bitget）...");
@@ -59,13 +81,54 @@ public class TriExchangeFundingMonitor {
             // 按利差排序，取 Top 20
             diffs.sort((a, b) -> Double.compare(b.diff, a.diff));
             List<RateDiff> top20 = diffs.size() > TOP_N ? diffs.subList(0, TOP_N) : diffs;
-            printTop20(top20);
+            shownDiffs.addAll(top20);
+            report.append(buildTop20(top20));
         }
 
         if (topFundRateShow) {
-            printTopByExchange(new ArrayList<>(StaticConstant.okxFunding.values()), ExchangeEnum.OKX.getAbbr());
-            printTopByExchange(new ArrayList<>(StaticConstant.binanceFunding.values()), ExchangeEnum.BINANCE.getAbbr());
-            printTopByExchange(new ArrayList<>(StaticConstant.bitgetFunding.values()), ExchangeEnum.BITGET.getAbbr());
+            shownTop.put(ExchangeEnum.OKX.getAbbr(), topRates(StaticConstant.okxFunding.values()));
+            shownTop.put(ExchangeEnum.BINANCE.getAbbr(), topRates(StaticConstant.binanceFunding.values()));
+            shownTop.put(ExchangeEnum.BITGET.getAbbr(), topRates(StaticConstant.bitgetFunding.values()));
+            shownTop.forEach((exchange, rates) -> report.append(buildTopByExchange(rates, exchange)));
+        }
+
+        if (report.length() > 0) {
+            System.out.print(report);
+            saveToFile(report.toString());
+            saveImage(shownTop, shownDiffs);
+        }
+    }
+
+    // ================== 保存最新一轮的图片（覆盖写），供外部推送读取 ==================
+    private static void saveImage(Map<String, List<FundingRate>> top, List<RateDiff> diffs) {
+        try {
+            Files.createDirectories(OUTPUT_DIR);
+            String time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+            // 先写临时文件再改名，避免外部读到写了一半的图片
+            Path tmp = OUTPUT_DIR.resolve("latest.png.tmp");
+            FundingImageRenderer.render(time, top, diffs, tmp);
+            Files.move(tmp, OUTPUT_DIR.resolve("latest.png"),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) {
+            log.error("保存资金费率图片失败", e);
+        }
+    }
+
+    private static List<FundingRate> topRates(java.util.Collection<FundingRate> rates) {
+        return rates.stream()
+                .sorted((a, b) -> Double.compare(b.getAbsRate(), a.getAbsRate()))
+                .limit(10)
+                .toList();
+    }
+
+    // ================== 保存最新一轮到本地文件（覆盖写） ==================
+    private static void saveToFile(String content) {
+        try {
+            Files.createDirectories(OUTPUT_DIR);
+            // 只保存最新一轮（覆盖写），供外部推送读取
+            Files.writeString(OUTPUT_DIR.resolve("latest.txt"), content, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            log.error("保存资金费率文件失败", e);
         }
     }
 
@@ -107,16 +170,17 @@ public class TriExchangeFundingMonitor {
         }
     }
 
-    // ================== 打印 Top 20 ==================
-    private static void printTop20(List<RateDiff> list) {
-        System.out.println("\n" + "=".repeat(140));
-        System.out.printf("%-16s %-8s %-8s %-8s %-10s %-10s %-10s %-10s %-8s %-8s %-10s %-10s%n",
-                "代币", "交易所A", "交易所B", "A价格", "B价格", "价差(%)", "A费率(%)", "B费率(%)", "A间隔", "B间隔",  "利差(%)", "A-B方向");
-        System.out.println("-".repeat(140));
+    // ================== 利差 Top N ==================
+    private static String buildTop20(List<RateDiff> list) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("%n%s%n", "=".repeat(140)));
+        sb.append(String.format("%-16s %-8s %-8s %-8s %-10s %-10s %-10s %-10s %-8s %-8s %-10s %-10s%n",
+                "代币", "交易所A", "交易所B", "A价格", "B价格", "价差(%)", "A费率(%)", "B费率(%)", "A间隔", "B间隔", "利差(%)", "A-B方向"));
+        sb.append(String.format("%s%n", "-".repeat(140)));
 
         for (RateDiff d : list) {
             String direction = d.fundingRateA > d.fundingRateB ? "高→低" : "低→高";
-            System.out.printf("%-16s %-10s %-10s %-10.6f %-12.6f %-8.2f %-12.6f %-12.6f %-10d %-10d %-12.6f %-10s%n",
+            sb.append(String.format("%-16s %-10s %-10s %-10.6f %-12.6f %-8.2f % -12.6f % -12.6f %-10d %-10d %-12.6f %-10s%n",
                     d.symbol,
                     d.exchangeA,
                     d.exchangeB,
@@ -128,21 +192,21 @@ public class TriExchangeFundingMonitor {
                     d.intervalA,
                     d.intervalB,
                     d.diff * 100,
-                    direction
-            );
+                    direction));
         }
-        System.out.println("=".repeat(140));
-        System.out.printf("✅ 当前时间: %s | 共匹配 %d 个组合，已输出前 %d 名\n", new Date(), list.size(), Math.min(TOP_N, list.size()));
+        sb.append(String.format("%s%n", "=".repeat(140)));
+        sb.append(String.format("✅ 当前时间: %s | 共匹配 %d 个组合，已输出前 %d 名%n", new Date(), list.size(), Math.min(TOP_N, list.size())));
+        return sb.toString();
     }
 
-    private static void printTopByExchange(List<FundingRate> rates, String exchange) {
-        rates.sort((a, b) -> Double.compare(b.getAbsRate(), a.getAbsRate()));
-        List<FundingRate> filtered = rates.stream().limit(10).toList();
-
-        System.out.println("\n🔥 " + exchange + " |资金费率| Top 10:");
-        System.out.printf("%-8s %-12s %-8s %-8s %s%n", "交易所", "合约", "费率(%)", "间隔", "下次结算");
-        System.out.println("-".repeat(50));
-        filtered.forEach(System.out::println);
+    // ================== 交易所 |费率| Top 10 ==================
+    private static String buildTopByExchange(List<FundingRate> filtered, String exchange) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("%n🔥 %s |资金费率| Top 10 (%s):%n", exchange, new Date()));
+        sb.append(String.format("%-8s %-12s %-8s %-8s %s%n", "交易所", "合约", "费率(%)", "间隔", "下次结算"));
+        sb.append(String.format("%s%n", "-".repeat(50)));
+        filtered.forEach(r -> sb.append(r).append(System.lineSeparator()));
+        return sb.toString();
     }
 
     // ================== 数据模型 ==================

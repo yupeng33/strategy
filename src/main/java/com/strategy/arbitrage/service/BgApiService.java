@@ -9,7 +9,6 @@ import com.strategy.arbitrage.model.FundingRate;
 import com.strategy.arbitrage.model.Price;
 import com.strategy.arbitrage.model.TickerLimit;
 import com.strategy.arbitrage.util.CommonUtil;
-import com.strategy.arbitrage.util.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
 import org.json.JSONArray;
@@ -47,8 +46,6 @@ public class BgApiService implements ExchangeService {
     @Value("${bitget.base-url}")
     private String baseUrl;
 
-    @Resource
-    private TelegramNotifier telegramNotifier;
 
     private static final String fundRateUrl = "/api/v2/mix/market/current-fund-rate?productType=usdt-futures";
     public List<FundingRate> fundRate(String symbol) {
@@ -239,12 +236,10 @@ public class BgApiService implements ExchangeService {
             String res = response.body().string();
             JSONObject resJson = new JSONObject(res);
             if ("00000".equals(resJson.getString("code"))) {
-                telegramNotifier.send(String.format("✅ bg 设置杠杆成功: %s %s", symbol, lever));
             } else {
                 throw new RuntimeException(resJson.getString("msg"));
             }
         } catch (Exception e) {
-            telegramNotifier.send(String.format("🚫 bg 设置杠杆失败: %s %s %s", symbol, lever, e.getMessage()));
             throw new RuntimeException("🚫 bg 设置杠杆失败 " + symbol);
         }
     }
@@ -310,13 +305,10 @@ public class BgApiService implements ExchangeService {
             String res = response.body().string();
             JSONObject resJson = new JSONObject(res);
             if ("00000".equals(resJson.getString("code"))) {
-                telegramNotifier.send(String.format("✅ bg 下单成功: %s %s %s %s %s",
-                        symbol, buySellEnum.getBnCode(), positionSideEnum.getBnCode(), price, quantity));
             } else {
                 throw new RuntimeException("🚫 bg 下单失败 " + symbol + " " + resJson.getString("msg"));
             }
         } catch (Exception e) {
-            telegramNotifier.send(String.format("✅ bg 下单失败: %s %s", symbol, e.getMessage()));
             throw new RuntimeException("🚫 bg 下单失败 " + symbol);
         }
     }

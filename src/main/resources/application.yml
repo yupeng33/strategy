@@ -7,15 +7,6 @@ spring:
     username: root
     password: 123456
     driver-class-name: com.mysql.cj.jdbc.Driver
-  sql:
-    init:
-      mode: always
-      schema-locations: classpath:schema.sql
-
-mybatis:
-  mapper-locations: classpath:mapper/*.xml
-  configuration:
-    map-underscore-to-camel-case: true
 
 # 币安API密钥（请使用测试网密钥！）
 binance:
@@ -51,8 +42,5 @@ alert:
 order-price-diff-per: 0.0005
 
 switch:
-  diff-fund-rate-show: false
-  top-fund-rate-show: false
-
-kline:
-  watch-symbols: BTCUSDT,SIRENUSDT,ETHUSDT,SOLUSDT
+  diff-fund-rate-show: true
+  top-fund-rate-show: true

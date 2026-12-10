@@ -5,6 +5,7 @@ import com.strategy.arbitrage.common.enums.TelegramOperateEnum;
 import com.strategy.arbitrage.model.telegram.Update;
 import com.strategy.arbitrage.model.telegram.UpdateResponse;
 import com.strategy.arbitrage.service.TradeService;
+import com.strategy.arbitrage.util.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
@@ -16,9 +17,12 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
+import java.io.File;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 @Slf4j
 @Component
@@ -36,13 +40,18 @@ public class TelegramMessageMonitor {
 
     @Resource
     private TradeService tradeService;
+    @Resource
+    private TelegramNotifier telegramNotifier;
+
+    /** 资金费率图片，由 TriExchangeFundingMonitor 每轮覆盖生成 */
+    private static final Path FUNDING_IMAGE = Paths.get("data", "funding", "latest.png");
 
     @PostConstruct
     public void init() {
         baseUrl = "https://api.telegram.org/bot" + botToken;
     }
 
-//    @Scheduled(fixedDelay = 2000) // 每 2 秒轮询一次
+    @Scheduled(fixedDelay = 2000) // 每 2 秒轮询一次
     public void poll() {
         fetchUpdates();
     }
@@ -74,13 +83,17 @@ public class TelegramMessageMonitor {
         if (update.getMessage() != null && update.getMessage().getText() != null) {
             String text = update.getMessage().getText();
             Long chatId = update.getMessage().getFrom().getId();
+            // 群聊里回复到群，私聊时 chat.id 等于用户 id
+            Long replyChatId = update.getMessage().getChat() != null ? update.getMessage().getChat().getId() : chatId;
 
             log.info("收到消息: {} from {} ", text, chatId);
             String[] commands = text.split(" ");
 
             try {
                 // 这里可以调用你原来的命令处理逻辑
-                if (text.startsWith("/open")) {
+                if (text.contains("费率")) {
+                    sendFundingImage(replyChatId);
+                } else if (text.startsWith("/open") || text.startsWith("open")) {
                     // /open okx bn COAIUSDT 2000 5
                     tradeService.trade(TelegramOperateEnum.OPEN, commands[1], commands[2], commands[3], commands[4], commands[5]);
                 } else if (text.startsWith("/close")) {
@@ -96,6 +109,17 @@ public class TelegramMessageMonitor {
             } catch (Exception e) {
                 sendMessage(chatId, "text 操作失败" + e.getMessage());
             }
+        }
+    }
+
+    private void sendFundingImage(Long chatId) {
+        File image = FUNDING_IMAGE.toFile();
+        if (!image.exists()) {
+            sendMessage(chatId, "还没有生成资金费率图片");
+            return;
+        }
+        if (!telegramNotifier.sendPhoto(String.valueOf(chatId), image, "资金费率")) {
+            sendMessage(chatId, "资金费率图片发送失败");
         }
     }
 

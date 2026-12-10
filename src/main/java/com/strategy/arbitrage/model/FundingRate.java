@@ -26,7 +26,7 @@ public class FundingRate {
         return String.format("%-8s %-13s %-12s %-8s %s",
                 exchange,
                 symbol,
-                new BigDecimal(rate * 100).setScale(4, RoundingMode.FLOOR) + "%",
+                (rate >= 0 ? " " : "") + new BigDecimal(rate * 100).setScale(4, RoundingMode.FLOOR) + "%",
                 interval,
                 formatTime(nextFundingTime)
         );

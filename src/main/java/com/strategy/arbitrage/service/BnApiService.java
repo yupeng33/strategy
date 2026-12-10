@@ -9,7 +9,6 @@ import com.strategy.arbitrage.common.enums.PositionSideEnum;
 import com.strategy.arbitrage.common.enums.TradeTypeEnum;
 import com.strategy.arbitrage.model.*;
 import com.strategy.arbitrage.util.CommonUtil;
-import com.strategy.arbitrage.util.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
 import org.json.JSONArray;
@@ -41,8 +40,6 @@ public class BnApiService implements ExchangeService {
     @Value("${binance.base-url}")
     private String baseUrl;
 
-    @Resource
-    private TelegramNotifier telegramNotifier;
 
     private static final String fundRateUrl = "/fapi/v1/premiumIndex";
 
@@ -223,50 +220,6 @@ public class BnApiService implements ExchangeService {
         return result;
     }
 
-    private static final String klinesUrl = "/fapi/v1/klines";
-
-    public List<Kline> getKlines(String symbol, String interval, int limit) {
-        return getKlines(symbol, interval, limit, null);
-    }
-
-    public List<Kline> getKlines(String symbol, String interval, int limit, Long startTime) {
-        log.info("getKlines symbol={} interval={} limit={} startTime={}", symbol, interval, limit, startTime);
-        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + klinesUrl).newBuilder();
-        builder.addQueryParameter("symbol", symbol);
-        builder.addQueryParameter("interval", interval);
-        builder.addQueryParameter("limit", String.valueOf(limit));
-        if (startTime != null) {
-            builder.addQueryParameter("startTime", String.valueOf(startTime));
-        }
-        Request request = new Request.Builder().url(builder.build()).build();
-
-        List<Kline> result = new ArrayList<>();
-        try (Response response = HttpUtil.client.newCall(request).execute()) {
-            String res = response.body().string();
-            if (res.startsWith("{")) {
-                log.warn("binance klines error response for {}: {}", symbol, res);
-                return new ArrayList<>();
-            }
-
-            JSONArray arr = new JSONArray(res);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONArray item = arr.getJSONArray(i);
-                long openTime = item.getLong(0);
-                double open = Double.parseDouble(item.getString(1));
-                double high = Double.parseDouble(item.getString(2));
-                double low = Double.parseDouble(item.getString(3));
-                double close = Double.parseDouble(item.getString(4));
-                double vol = Double.parseDouble(item.getString(5));
-                long closeTime = item.getLong(6);
-                result.add(new Kline(null, symbol, interval, openTime, open, high, low, close, vol, closeTime));
-            }
-            return result;
-        } catch (Exception e) {
-            log.error("binance getKlines error for {}: {}", symbol, e.getMessage());
-            return new ArrayList<>();
-        }
-    }
-
     @Override
     public double getCtVal(String symbol) {
         return 1;
@@ -342,12 +295,10 @@ public class BnApiService implements ExchangeService {
             String res = response.body().string();
             JSONObject resJson = new JSONObject(res);
             if (resJson.has("leverage")) {
-                telegramNotifier.send(String.format("✅ Binance 设置杠杆成功: %s %s", symbol, lever));
             } else {
                 throw new RuntimeException("🚫 bn 设置杠杆失败 " + symbol);
             }
         } catch (Exception e) {
-            telegramNotifier.send(String.format("✅ Binance 设置杠杆报错: %s %s %s", symbol, lever, e.getMessage()));
             throw new RuntimeException("🚫 bn 设置杠杆失败 " + symbol);
         }
     }
@@ -416,13 +367,10 @@ public class BnApiService implements ExchangeService {
             String res = response.body().string();
             JSONObject resJson = new JSONObject(res);
             if (resJson.has("orderId")) {
-                telegramNotifier.send(String.format("✅ bn 下单成功: %s %s %s %s %s",
-                        symbol, buySellEnum.getBnCode(), positionSideEnum.getBnCode(), price, quantity));
             } else {
                 throw new RuntimeException("🚫 bn 下单失败 " + symbol + " " + resJson.getString("msg"));
             }
         } catch (Exception e) {
-            telegramNotifier.send(String.format("✅ bn 下单失败: %s %s", symbol, e.getMessage()));
             throw new RuntimeException("🚫 bn 下单失败 " + symbol);
         }
     }
