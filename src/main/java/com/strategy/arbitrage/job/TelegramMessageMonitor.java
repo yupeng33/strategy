@@ -5,6 +5,7 @@ import com.strategy.arbitrage.common.enums.TelegramOperateEnum;
 import com.strategy.arbitrage.model.telegram.Update;
 import com.strategy.arbitrage.model.telegram.UpdateResponse;
 import com.strategy.arbitrage.service.TradeService;
+import com.strategy.arbitrage.service.VolumePriceService;
 import com.strategy.arbitrage.util.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -23,6 +24,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Slf4j
 @Component
@@ -42,6 +45,10 @@ public class TelegramMessageMonitor {
     private TradeService tradeService;
     @Resource
     private TelegramNotifier telegramNotifier;
+    @Resource
+    private VolumePriceService volumePriceService;
+
+    private final ExecutorService analyzeExecutor = Executors.newSingleThreadExecutor();
 
     /** 资金费率图片，由 TriExchangeFundingMonitor 每轮覆盖生成 */
     private static final Path FUNDING_IMAGE = Paths.get("data", "funding", "latest.png");
@@ -93,6 +100,18 @@ public class TelegramMessageMonitor {
                 // 这里可以调用你原来的命令处理逻辑
                 if (text.contains("费率")) {
                     sendFundingImage(replyChatId);
+                } else if (text.trim().startsWith("做单")) {
+                    String symbol = text.trim().substring(2).trim();
+                    // 行情查询较慢，放到单独线程，不堵住消息轮询
+                    analyzeExecutor.submit(() -> {
+                        try {
+                            sendMessage(replyChatId, symbol.isEmpty()
+                                    ? volumePriceService.scanAll() : volumePriceService.scanOne(symbol));
+                        } catch (Exception e) {
+                            log.error("做单分析失败", e);
+                            sendMessage(replyChatId, "做单分析失败：" + e.getMessage());
+                        }
+                    });
                 } else if (text.startsWith("/open") || text.startsWith("open")) {
                     // /open okx bn COAIUSDT 2000 5
                     tradeService.trade(TelegramOperateEnum.OPEN, commands[1], commands[2], commands[3], commands[4], commands[5]);

@@ -105,6 +105,61 @@ public class BnApiService implements ExchangeService {
         }
     }
 
+    private static final String fundingHistoryUrl = "/fapi/v1/fundingRate";
+
+    /** 最近 limit 期已结算的费率，最新的在前；查不到返回空列表 */
+    public List<Double> fundingHistory(String symbol, int limit) {
+        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + fundingHistoryUrl).newBuilder();
+        builder.addQueryParameter("symbol", symbol);
+        builder.addQueryParameter("limit", String.valueOf(limit));
+        Request request = new Request.Builder().url(builder.build()).build();
+
+        List<Double> result = new ArrayList<>();
+        try (Response response = HttpUtil.client.newCall(request).execute()) {
+            String res = response.body().string();
+            if (!res.startsWith("[")) {
+                log.warn("binance fundingHistory error for {}: {}", symbol, res);
+                return result;
+            }
+            JSONArray arr = new JSONArray(res);
+            // 接口按时间正序返回，这里倒过来让最新的在前
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                result.add(Double.parseDouble(arr.getJSONObject(i).getString("fundingRate")));
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("binance fundingHistory error for {}: {}", symbol, e.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    private static final String openInterestUrl = "/fapi/v1/openInterest";
+
+    /**
+     * 单个合约的持仓总量（USD）= 持仓张数 × 最新价。币安没有一次拿全部的接口，所以按需单个查。
+     *
+     * @return 查不到时返回 null
+     */
+    public Double openInterestUsd(String symbol) {
+        Double price = StaticConstant.binancePrice.get(symbol);
+        if (price == null) {
+            return null;
+        }
+        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + openInterestUrl).newBuilder();
+        builder.addQueryParameter("symbol", symbol);
+        Request request = new Request.Builder().url(builder.build()).build();
+        try (Response response = HttpUtil.client.newCall(request).execute()) {
+            JSONObject json = new JSONObject(response.body().string());
+            if (!json.has("openInterest")) {
+                return null;
+            }
+            return Double.parseDouble(json.getString("openInterest")) * price;
+        } catch (Exception e) {
+            log.error("binance openInterest error for {}: {}", symbol, e.getMessage());
+            return null;
+        }
+    }
+
     private static final String priceUrl = "/fapi/v1/ticker/24hr";
 
     @Override

@@ -92,6 +92,64 @@ public class OkxApiService implements ExchangeService {
         }
     }
 
+    private static final String fundingHistoryUrl = "/api/v5/public/funding-rate-history";
+
+    /** 最近 limit 期已结算的费率，最新的在前；查不到返回空列表 */
+    public List<Double> fundingHistory(String symbol, int limit) {
+        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + fundingHistoryUrl).newBuilder();
+        builder.addQueryParameter("instId", CommonUtil.convertOkxSymbol(symbol));
+        builder.addQueryParameter("limit", String.valueOf(limit));
+        Request request = new Request.Builder().url(builder.build()).build();
+
+        List<Double> result = new ArrayList<>();
+        try (Response response = HttpUtil.client.newCall(request).execute()) {
+            JSONObject json = new JSONObject(response.body().string());
+            if (!"0".equals(json.getString("code"))) {
+                log.warn("okx fundingHistory error for {}: {}", symbol, json.optString("msg"));
+                return result;
+            }
+            JSONArray arr = json.getJSONArray("data");
+            for (int i = 0; i < arr.length(); i++) {
+                result.add(Double.parseDouble(arr.getJSONObject(i).getString("fundingRate")));
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("okx fundingHistory error for {}: {}", symbol, e.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    private static final String openInterestUrl = "/api/v5/public/open-interest";
+
+    /** 各 USDT 永续的持仓总量（USD），一次拿全部 */
+    public Map<String, Double> openInterestUsd() {
+        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + openInterestUrl).newBuilder();
+        builder.addQueryParameter("instType", "SWAP");
+        Request request = new Request.Builder().url(builder.build()).build();
+
+        Map<String, Double> result = new HashMap<>();
+        try (Response response = HttpUtil.client.newCall(request).execute()) {
+            JSONObject json = new JSONObject(response.body().string());
+            if (!"0".equals(json.getString("code"))) {
+                throw new RuntimeException("OKX Error: " + json.getString("msg"));
+            }
+            JSONArray arr = json.getJSONArray("data");
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.getJSONObject(i);
+                String instId = item.getString("instId");
+                String oiUsd = item.optString("oiUsd", "");
+                if (!isUsdtSwap(instId) || oiUsd.isEmpty()) {
+                    continue;
+                }
+                result.put(CommonUtil.normalizeSymbol(instId, ExchangeEnum.OKX.getAbbr()), Double.parseDouble(oiUsd));
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("okx openInterest error", e);
+            return new HashMap<>();
+        }
+    }
+
     private static final String singlePriceUrl = "/api/v5/market/ticker";
     private static final String priceUrl = "/api/v5/market/tickers";
 

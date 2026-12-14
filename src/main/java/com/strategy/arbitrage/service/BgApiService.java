@@ -127,6 +127,64 @@ public class BgApiService implements ExchangeService {
         }
     }
 
+    private static final String fundingHistoryUrl = "/api/v2/mix/market/history-fund-rate";
+
+    /** 最近 limit 期已结算的费率，最新的在前；查不到返回空列表 */
+    public List<Double> fundingHistory(String symbol, int limit) {
+        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + fundingHistoryUrl).newBuilder();
+        builder.addQueryParameter("productType", "USDT-FUTURES");
+        builder.addQueryParameter("symbol", symbol);
+        builder.addQueryParameter("pageSize", String.valueOf(limit));
+        Request request = new Request.Builder().url(builder.build()).build();
+
+        List<Double> result = new ArrayList<>();
+        try (Response response = HttpUtil.client.newCall(request).execute()) {
+            JSONObject json = new JSONObject(response.body().string());
+            if (!"00000".equals(json.getString("code"))) {
+                log.warn("bitget fundingHistory error for {}: {}", symbol, json.optString("msg"));
+                return result;
+            }
+            JSONArray arr = json.getJSONArray("data");
+            for (int i = 0; i < arr.length(); i++) {
+                result.add(Double.parseDouble(arr.getJSONObject(i).getString("fundingRate")));
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("bitget fundingHistory error for {}: {}", symbol, e.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    /** 各合约持仓总量（USD）= holdingAmount × 最新价，取自 tickers 接口，一次拿全部 */
+    public Map<String, Double> openInterestUsd() {
+        HttpUrl.Builder builder = HttpUrl.parse(baseUrl + priceUrl).newBuilder();
+        builder.addQueryParameter("productType", "USDT-FUTURES");
+        Request request = new Request.Builder().url(builder.build()).build();
+
+        Map<String, Double> result = new HashMap<>();
+        try (Response response = HttpUtil.client.newCall(request).execute()) {
+            JSONObject json = new JSONObject(response.body().string());
+            if (!"00000".equals(json.getString("code"))) {
+                throw new RuntimeException("Bitget Error: " + json.getString("msg"));
+            }
+            JSONArray arr = json.getJSONArray("data");
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.getJSONObject(i);
+                String holding = item.optString("holdingAmount", "");
+                String last = item.optString("lastPr", "");
+                if (holding.isEmpty() || last.isEmpty()) {
+                    continue;
+                }
+                result.put(CommonUtil.normalizeSymbol(item.getString("symbol"), ExchangeEnum.BITGET.getAbbr()),
+                        Double.parseDouble(holding) * Double.parseDouble(last));
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("bitget openInterest error", e);
+            return new HashMap<>();
+        }
+    }
+
     private static final String tickerLimitUrl = "/api/v2/mix/market/contracts";
     @Override
     public List<TickerLimit> tickerLimit() {

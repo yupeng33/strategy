@@ -41,6 +41,10 @@ public class TriExchangeFundingMonitor {
     @Value("${switch.top-fund-rate-show: false}")
     private Boolean topFundRateShow;
 
+    /** 持仓总量（USD）低于这个值的币不进排行，0 表示不过滤 */
+    @Value("${filter.min-open-interest-usd:500000}")
+    private double minOpenInterestUsd;
+
     @Resource
     private BnApiService bnApiService;
     @Resource
@@ -80,15 +84,19 @@ public class TriExchangeFundingMonitor {
 
             // 按利差排序，取 Top 20
             diffs.sort((a, b) -> Double.compare(b.diff, a.diff));
-            List<RateDiff> top20 = diffs.size() > TOP_N ? diffs.subList(0, TOP_N) : diffs;
+            // 两边持仓都够大的才进排行
+            List<RateDiff> top20 = diffs.stream()
+                    .filter(d -> isLiquid(d.exchangeA, d.symbol) && isLiquid(d.exchangeB, d.symbol))
+                    .limit(TOP_N)
+                    .toList();
             shownDiffs.addAll(top20);
             report.append(buildTop20(top20));
         }
 
         if (topFundRateShow) {
-            shownTop.put(ExchangeEnum.OKX.getAbbr(), topRates(StaticConstant.okxFunding.values()));
-            shownTop.put(ExchangeEnum.BINANCE.getAbbr(), topRates(StaticConstant.binanceFunding.values()));
-            shownTop.put(ExchangeEnum.BITGET.getAbbr(), topRates(StaticConstant.bitgetFunding.values()));
+            shownTop.put(ExchangeEnum.OKX.getAbbr(), topRates(StaticConstant.okxFunding.values(), "OKX"));
+            shownTop.put(ExchangeEnum.BINANCE.getAbbr(), topRates(StaticConstant.binanceFunding.values(), "Binance"));
+            shownTop.put(ExchangeEnum.BITGET.getAbbr(), topRates(StaticConstant.bitgetFunding.values(), "Bitget"));
             shownTop.forEach((exchange, rates) -> report.append(buildTopByExchange(rates, exchange)));
         }
 
@@ -114,11 +122,43 @@ public class TriExchangeFundingMonitor {
         }
     }
 
-    private static List<FundingRate> topRates(java.util.Collection<FundingRate> rates) {
+    private List<FundingRate> topRates(java.util.Collection<FundingRate> rates, String exchange) {
         return rates.stream()
                 .sorted((a, b) -> Double.compare(b.getAbsRate(), a.getAbsRate()))
+                .filter(r -> isLiquid(exchange, r.getSymbol()))
                 .limit(10)
                 .toList();
+    }
+
+    /**
+     * 该币在该所的持仓总量（USD）是否达到下限。
+     * 查不到持仓数据时不过滤，避免接口出错时榜单被清空。
+     */
+    boolean isLiquid(String exchange, String symbol) {
+        if (minOpenInterestUsd <= 0) {
+            return true;
+        }
+        Double oi = openInterestUsd(exchange, symbol);
+        return oi == null || oi >= minOpenInterestUsd;
+    }
+
+    /** 持仓总量（USD），查不到返回 null。币安没有批量接口，按需查询，结果缓存到下一轮同步 */
+    Double openInterestUsd(String exchange, String symbol) {
+        switch (exchange) {
+            case "OKX":
+                return StaticConstant.okxOi.get(symbol);
+            case "Bitget":
+                return StaticConstant.bitgetOi.get(symbol);
+            default:
+                Double oi = StaticConstant.binanceOi.get(symbol);
+                if (oi == null) {
+                    oi = bnApiService.openInterestUsd(symbol);
+                    if (oi != null) {
+                        StaticConstant.binanceOi.put(symbol, oi);
+                    }
+                }
+                return oi;
+        }
     }
 
     // ================== 保存最新一轮到本地文件（覆盖写） ==================
@@ -133,7 +173,7 @@ public class TriExchangeFundingMonitor {
     }
 
     // ================== 对比并添加 ==================
-    private static void compareAndAdd(List<RateDiff> list,
+    static void compareAndAdd(List<RateDiff> list,
                                      String exchangeA, String exchangeB,
                                      Map<String, FundingRate> fundingA, Map<String, FundingRate> fundingB,
                                      Map<String, Double> priceA, Map<String, Double> priceB) {

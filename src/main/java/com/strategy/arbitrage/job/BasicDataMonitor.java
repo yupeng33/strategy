@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -50,6 +51,11 @@ public class BasicDataMonitor {
         StaticConstant.binancePrice = bnApiService.price(null).stream().collect(Collectors.toMap(Price::getSymbol, Price::getPrice));
         StaticConstant.bitgetPrice = bgApiService.price(null).stream().collect(Collectors.toMap(Price::getSymbol, Price::getPrice));
         StaticConstant.okxPrice = okxApiService.price(null).stream().collect(Collectors.toMap(Price::getSymbol, Price::getPrice));
+
+        // 持仓总量：OKX、Bitget 一次取全；币安按需查，这里只清空旧缓存
+        StaticConstant.okxOi = okxApiService.openInterestUsd();
+        StaticConstant.bitgetOi = bgApiService.openInterestUsd();
+        StaticConstant.binanceOi = new ConcurrentHashMap<>();
 
         StaticConstant.bnSymbolFilters = bnFilters;
         StaticConstant.bgSymbolFilters = bgFilters;

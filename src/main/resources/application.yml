@@ -44,3 +44,8 @@ order-price-diff-per: 0.0005
 switch:
   diff-fund-rate-show: true
   top-fund-rate-show: true
+
+filter:
+  # 持仓总量（USD）低于这个值的币不进排行，0 表示不过滤
+  min-open-interest-usd: 500000
+
