@@ -31,7 +31,7 @@ public class VolumePriceService {
     private String baseUrl;
 
     /** 成交量排名取前几名 */
-    private static final int TOP_N = 20;
+    private static final int TOP_N = 50;
 
     private volatile Set<String> coinSymbols = new HashSet<>();
     private volatile long coinSymbolsTime = 0;
@@ -190,6 +190,11 @@ public class VolumePriceService {
     private Result noSignal(Result r, String reason) {
         return new Result(r.mode(), r.symbol(), r.trend(), r.volRatio(), r.price(), r.signalPrice(), r.atr(),
                 0, "-", reason);
+    }
+
+    /** 币安合约最新价。 */
+    public double price(String symbol) throws Exception {
+        return currentPrice(symbol);
     }
 
     private double currentPrice(String symbol) throws Exception {
