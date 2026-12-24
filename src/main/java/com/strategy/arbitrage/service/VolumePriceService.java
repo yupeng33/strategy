@@ -197,6 +197,41 @@ public class VolumePriceService {
         return currentPrice(symbol);
     }
 
+    /**
+     * 横盘程度：最近 20 根已收盘 4 小时线的最高最低价差 ÷ 14 根平均波幅（ATR）。
+     * 数越小越像横盘。回测里小于 5 的信号，24 小时后平均亏损明显更多。
+     */
+    public double rangeToAtr4h(String symbol) throws Exception {
+        List<Bar> bars = klines(symbol, "4h", 40);
+        int i = bars.size() - 1;
+        if (i < 20) {
+            throw new IllegalStateException("4小时K线数量不够");
+        }
+        double hi = Double.NEGATIVE_INFINITY, lo = Double.POSITIVE_INFINITY;
+        for (int k = i - 19; k <= i; k++) {
+            hi = Math.max(hi, bars.get(k).high());
+            lo = Math.min(lo, bars.get(k).low());
+        }
+        double trSum = 0;
+        for (int k = i - 13; k <= i; k++) {
+            Bar x = bars.get(k);
+            double pc = bars.get(k - 1).close();
+            trSum += Math.max(x.high() - x.low(), Math.max(Math.abs(x.high() - pc), Math.abs(x.low() - pc)));
+        }
+        double atr = trSum / 14;
+        return atr <= 0 ? Double.POSITIVE_INFINITY : (hi - lo) / atr;
+    }
+
+    /** 最近 minutes 分钟的涨跌幅（%），用 1 分钟线的收盘价算。 */
+    public double changePct(String symbol, int minutes) throws Exception {
+        List<Bar> bars = klines(symbol, "1m", minutes + 10);
+        int i = bars.size() - 1;
+        if (i < minutes) {
+            throw new IllegalStateException("1分钟K线数量不够");
+        }
+        return (bars.get(i).close() / bars.get(i - minutes).close() - 1) * 100;
+    }
+
     private double currentPrice(String symbol) throws Exception {
         return new JSONObject(httpGet("/fapi/v1/ticker/price?symbol=" + symbol)).getDouble("price");
     }
