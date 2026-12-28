@@ -8,6 +8,7 @@ import com.strategy.arbitrage.service.TradeService;
 import com.strategy.arbitrage.service.VolumePriceService;
 import com.strategy.arbitrage.util.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -26,6 +27,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Component
@@ -38,7 +40,21 @@ public class TelegramMessageMonitor {
 
     private String baseUrl;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final CloseableHttpClient httpClient = HttpClients.createDefault();
+    /**
+     * 必须设置超时：Mac 合盖断网后，旧连接在本机已经死了，但系统不知道。
+     * 没有超时，轮询会一直卡在这条死连接上，fixedDelay 的任务也就不会再跑。
+     * 连接最多用 30 秒，空闲 10 秒就清理，避免复用死连接。
+     */
+    private final CloseableHttpClient httpClient = HttpClients.custom()
+            .setDefaultRequestConfig(RequestConfig.custom()
+                    .setConnectTimeout(5000)
+                    .setConnectionRequestTimeout(5000)
+                    .setSocketTimeout(15000)
+                    .build())
+            .setConnectionTimeToLive(30, TimeUnit.SECONDS)
+            .evictExpiredConnections()
+            .evictIdleConnections(10, TimeUnit.SECONDS)
+            .build();
     private long lastUpdateId = 0;
 
     @Resource
